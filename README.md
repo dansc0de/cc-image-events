@@ -186,18 +186,15 @@ This assignment is worth 15 points total:
 | - SNS topic exists and receives S3 events | 1 |
 | - both Lambda functions subscribed to SNS topic | 1 |
 | - DLQ configured for `image-validator` Lambda | 1 |
-| **metadata-extractor Lambda** | **4** |
+| **metadata-extractor Lambda** | **5** |
 | - correctly parses nested SNS → S3 event structure | 1 |
 | - writes metadata JSON to `processed/metadata/` | 2 |
-| - logs in correct `[METADATA]` format to CloudWatch | 1 |
-| **image-validator Lambda** | **4** |
+| - logs in correct `[METADATA]` format to CloudWatch | 2 |
+| **image-validator Lambda** | **5** |
 | - correctly identifies valid image extensions | 1 |
 | - copies valid files to `processed/valid/` | 1 |
 | - raises exception for invalid files (triggers DLQ) | 1 |
-| - invalid files appear in DLQ | 1 |
-| **Documentation** | **2** |
-| - architecture diagram | 1 |
-| - design decisions documented | 1 |
+| - invalid files appear in DLQ | 2 |
 | **Total** | **15** |
 
 ## Submission
