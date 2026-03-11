@@ -1,10 +1,10 @@
 name: Grading Checks
 
 on:
-  workflow_dispatch:  # Manual trigger
+  workflow_dispatch:  # manual trigger
     inputs:
       pitt_id:
-        description: 'Your pitt id'
+        description: 'your pitt id'
         type: string
         required: true
         default: 'xzy123'
@@ -14,7 +14,7 @@ env:
 
 jobs:
   check-s3-bucket:
-    name: Check S3 Bucket Structure
+    name: Check S3 Bucket
     runs-on: ubuntu-latest
 
     steps:
@@ -31,15 +31,23 @@ jobs:
       - name: Test S3 Bucket
         run: |
           echo "======================================"
-          echo "Testing S3 Bucket: ${{ github.event.inputs.pitt_id }}-assignment3"
+          echo "testing S3 bucket: cc-images-${{ github.event.inputs.pitt_id }}"
           echo "======================================"
 
-          BUCKET_NAME="${{ github.event.inputs.pitt_id }}-assignment3"
+          BUCKET_NAME="cc-images-${{ github.event.inputs.pitt_id }}"
 
           if aws s3 ls "s3://$BUCKET_NAME" 2>/dev/null; then
-            echo "PASS: S3 bucket exists: $BUCKET_NAME"
+            echo "PASS: s3 bucket exists: $BUCKET_NAME"
           else
-            echo "FAIL: S3 bucket does not exist: $BUCKET_NAME"
+            echo "FAIL: s3 bucket does not exist: $BUCKET_NAME"
+            exit 1
+          fi
+
+          # check uploads/ prefix exists
+          if aws s3 ls "s3://$BUCKET_NAME/uploads/" 2>/dev/null; then
+            echo "PASS: uploads/ prefix exists"
+          else
+            echo "FAIL: uploads/ prefix does not exist"
             exit 1
           fi
 
@@ -61,15 +69,15 @@ jobs:
       - name: Test Lambda Functions
         run: |
           echo "======================================"
-          echo "Testing Lambda Functions"
+          echo "testing lambda functions"
           echo "======================================"
 
-          # Check each required function
-          for func in resize-lambda greyscale-lambda exif-lambda; do
+          # check each required function
+          for func in metadata-extractor image-validator; do
             if aws lambda get-function --function-name $func --region ${{ env.AWS_REGION }} 2>/dev/null; then
               echo "PASS: $func exists"
 
-              # Check if using container image
+              # check if using container image
               PACKAGE_TYPE=$(aws lambda get-function \
                 --function-name $func \
                 --region ${{ env.AWS_REGION }} \
@@ -89,6 +97,40 @@ jobs:
             echo ""
           done
 
+      - name: Check DLQ Configuration
+        run: |
+          echo "======================================"
+          echo "testing DLQ configuration"
+          echo "======================================"
+
+          # check if image-processing-dlq exists
+          DLQ_URL=$(aws sqs get-queue-url \
+            --queue-name image-processing-dlq \
+            --region ${{ env.AWS_REGION }} \
+            --query 'QueueUrl' \
+            --output text 2>/dev/null) || true
+
+          if [ -n "$DLQ_URL" ]; then
+            echo "PASS: image-processing-dlq exists: $DLQ_URL"
+          else
+            echo "FAIL: image-processing-dlq not found"
+            exit 1
+          fi
+
+          # check if DLQ is configured on image-validator
+          DLQ_ARN=$(aws lambda get-function-configuration \
+            --function-name image-validator \
+            --region ${{ env.AWS_REGION }} \
+            --query 'DeadLetterConfig.TargetArn' \
+            --output text 2>/dev/null) || true
+
+          if [ -n "$DLQ_ARN" ] && [ "$DLQ_ARN" != "None" ]; then
+            echo "PASS: DLQ configured on image-validator: $DLQ_ARN"
+          else
+            echo "FAIL: DLQ not configured on image-validator"
+            exit 1
+          fi
+
   check-ecr-repositories:
     name: Check ECR Repositories
     runs-on: ubuntu-latest
@@ -107,27 +149,28 @@ jobs:
       - name: Test ECR Repositories
         run: |
           echo "======================================"
-          echo "Testing ECR Repositories"
+          echo "testing ECR repositories"
           echo "======================================"
 
-          for repo in resize-lambda greyscale-lambda exif-lambda; do
+          for repo in metadata-extractor image-validator; do
             IMAGE_COUNT=$(aws ecr list-images \
               --repository-name $repo \
               --region ${{ env.AWS_REGION }} \
               --query 'length(imageIds)' \
-              --output text)
+              --output text 2>/dev/null) || true
 
-            if [ "$IMAGE_COUNT" -gt 0 ]; then
+            if [ -n "$IMAGE_COUNT" ] && [ "$IMAGE_COUNT" -gt 0 ]; then
               echo "PASS: $repo has $IMAGE_COUNT image(s)"
             else
-              echo "FAIL: $repo has no images"
+              echo "FAIL: $repo has no images or does not exist"
               exit 1
             fi
           done
 
-  check-sns-topic:
-    name: Check SNS Topic and Subscriptions
+  functional-test:
+    name: Functional Test
     runs-on: ubuntu-latest
+    needs: [check-s3-bucket, check-lambda-functions, check-ecr-repositories]
 
     steps:
       - name: Checkout code
@@ -140,40 +183,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Test SNS Topic
+      - name: Upload test files and verify pipeline
         run: |
-          echo "======================================"
-          echo "Testing SNS Topic"
-          echo "======================================"
-
-          # Check if SNS topic exists
-          TOPIC_ARN=$(aws sns list-topics \
-            --region ${{ env.AWS_REGION }} \
-            --query 'Topics[?contains(TopicArn, `image-processing-topic`)].TopicArn' \
-            --output text)
-
-          if [ -n "$TOPIC_ARN" ]; then
-            echo "PASS: SNS topic exists: $TOPIC_ARN"
-
-            # Check subscriptions
-            echo ""
-            echo "Checking SNS subscriptions..."
-
-            SUBSCRIPTION_COUNT=$(aws sns list-subscriptions-by-topic \
-              --topic-arn "$TOPIC_ARN" \
-              --region ${{ env.AWS_REGION }} \
-              --query 'length(Subscriptions)' \
-              --output text)
-
-            echo "Found $SUBSCRIPTION_COUNT subscription(s)"
-
-            if [ "$SUBSCRIPTION_COUNT" -ge 3 ]; then
-              echo "PASS: SNS topic has sufficient subscriptions"
-            else
-              echo "FAIL: SNS topic should have at least 3 subscriptions (one per Lambda)"
-              exit 1
-            fi
-          else
-            echo "FAIL: SNS topic 'image-processing-topic' not found"
-            exit 1
-          fi
+          chmod +x hack/test.sh
+          hack/test.sh ${{ github.event.inputs.pitt_id }}
