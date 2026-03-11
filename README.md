@@ -1,65 +1,60 @@
-# Event-Driven Image Processing - Lambda Architecture Project
+# Event-Driven Image Processing Pipeline
 
 # ![Pitt Panthers](https://upload.wikimedia.org/wikipedia/commons/4/44/Pitt_Panthers_wordmark.svg)
 ## Introduction to Cloud Computing - University of Pittsburgh
 
 ## Project Overview
 
-This project demonstrates event-driven architecture using AWS services. You will build a serverless image processing pipeline that automatically processes images uploaded to S3 using AWS Lambda functions triggered via SNS topics.
+This project demonstrates event-driven architecture using AWS services. You will build a serverless pipeline that automatically processes images uploaded to S3 using two Lambda functions triggered via an SNS topic in a fan-out pattern.
 
-When an image is uploaded to S3 with a specific prefix, an SNS notification triggers the corresponding Lambda function to process the image and upload the result back to S3 under a `/processed/` prefix.
+When an image is uploaded to the `uploads/` prefix in your S3 bucket, an SNS notification fans out to two Lambda functions:
+- **metadata-extractor** - extracts file metadata, logs to CloudWatch, and writes a JSON file to `processed/metadata/`
+- **image-validator** - validates file type, copies valid files to `processed/valid/`, and sends invalid files to a Dead Letter Queue (DLQ)
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    User -->|upload file| S3["S3 Bucket\n(uploads/)"]
+    S3 -->|event notification| SNS["SNS Topic"]
+    SNS --> ME["metadata-extractor\nLambda"]
+    SNS --> IV["image-validator\nLambda"]
+    ME -->|write JSON| S3P1["S3\nprocessed/metadata/"]
+    ME -->|log| CW1["CloudWatch Logs"]
+    IV -->|copy valid files| S3P2["S3\nprocessed/valid/"]
+    IV -->|log| CW2["CloudWatch Logs"]
+    IV -->|on failure| DLQ["SQS DLQ"]
 ```
-S3 Bucket Upload (with prefix routing)
-    └─> SNS Topic
-        ├─> /resize/* → Resize Lambda → /processed/resize/
-        ├─> /greyscale/* → Greyscale Lambda → /processed/greyscale/
-        └─> /exif/* → EXIF Lambda → /processed/exif/
-```
-
-### Lambda Function Responsibilities
-
-**Resize Lambda** (`/resize` prefix)
-- Triggered when an image is uploaded to the `/resize/` prefix in the S3 bucket
-- Downloads the original image from S3
-- Resizes the image to 512x512 pixels
-- Uploads the processed image to `/processed/resize/` in the same bucket
-
-**Greyscale Lambda** (`/greyscale` prefix)
-- Triggered when an image is uploaded to the `/greyscale/` prefix in the S3 bucket
-- Downloads the original image from S3
-- Converts the image to greyscale
-- Uploads the processed image to `/processed/greyscale/` in the same bucket
-
-**EXIF Lambda** (`/exif` prefix)
-- Triggered when an image is uploaded to the `/exif/` prefix in the S3 bucket
-- Downloads the original image from S3
-- Extracts EXIF metadata from the image
-- Uploads the extracted metadata to `/processed/exif/` in the same bucket
 
 ## Project Structure
 
 ```
 .
-├── .github/
-│   └── workflows/
-│       └── deploy-lambda.yml    # GitHub Actions workflow for ECR deployment
-│       └── grading.yml          # manual grading workflow
-├── lambdas/
-│   ├── resize/
+├── .github/workflows/
+│   ├── deploy.yml              # CI/CD pipeline for building and deploying lambdas
+│   └── grading.yml             # automated grading checks
+├── docs/
+│   ├── ecr-setup.md
+│   ├── github-actions-setup.md
+│   ├── lambda-setup.md
+│   ├── local-dev.md
+│   ├── s3-setup.md
+│   └── sns-setup.md
+├── hack/
+│   ├── test-image.jpg          # sample image for testing
+│   └── test.sh                 # end-to-end test script (used for grading)
+├── lambda/
+│   ├── image_validator/
 │   │   ├── Dockerfile
-│   │   ├── handler.py
-│   │   └── pyproject.toml
-│   ├── greyscale/
-│   │   ├── Dockerfile
-│   │   ├── handler.py
-│   │   └── pyproject.toml
-│   └── exif/
+│   │   ├── lambda_function.py  # TODO: implement validation logic
+│   │   ├── test-event-invalid.json
+│   │   └── test-event-valid.json
+│   └── metadata_extractor/
 │       ├── Dockerfile
-│       ├── handler.py
-│       └── pyproject.toml
+│       ├── lambda_function.py  # TODO: implement metadata extraction
+│       └── test-event.json
+├── tests/
+│   └── test_local.py           # unit tests with mocked boto3
 └── README.md
 ```
 
@@ -67,104 +62,148 @@ S3 Bucket Upload (with prefix routing)
 
 - AWS Account
 - GitHub Account
+- AWS CLI installed and configured
+- Docker Desktop installed
 
 ## What You Need to Implement
 
 This project provides a skeleton with TODO sections. You must complete:
 
-**1. Lambda Handler Code (3 files)**
-- `lambdas/resize/handler.py` - add resize logic in the TODO section
-- `lambdas/greyscale/handler.py` - add greyscale logic in the TODO section
-- `lambdas/exif/handler.py` - add EXIF extraction logic in the TODO section
-- refer to `local-dev.md` code implementations section for example code
+**1. Lambda Handler Code (2 files)**
+- `lambda/metadata_extractor/lambda_function.py` - parse SNS event, extract and log S3 file metadata, write JSON to `processed/metadata/`
+- `lambda/image_validator/lambda_function.py` - parse SNS event, validate file extension, copy valid files to `processed/valid/`, raise exception for invalid files
 
-**2. Dockerfiles (3 files)**
-- `lambdas/resize/Dockerfile` - complete the Docker image build
-- `lambdas/greyscale/Dockerfile` - complete the Docker image build
-- `lambdas/exif/Dockerfile` - complete the Docker image build
-- all three follow the same pattern: copy pyproject.toml, run uv sync, copy handler.py, set PYTHONPATH, set CMD
+**2. Dockerfiles (2 files)** - provided, no changes needed
+- `lambda/metadata_extractor/Dockerfile`
+- `lambda/image_validator/Dockerfile`
 
 **3. GitHub Actions Configuration**
 - update `AWS_LAMBDA_ROLE_ARN` in `.github/workflows/deploy.yml`
-- add GitHub secrets: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
-- the workflow will automatically build, push to ECR, and deploy Lambda functions
+- complete the TODO section for docker build/push commands
+- add GitHub secrets: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
 
 **4. AWS Infrastructure (follow setup guides in order)**
 - create ECR repositories for each Lambda function
-- create S3 bucket with input and processed prefixes
-- create Lambda execution role with S3 and CloudWatch permissions
-- create SNS topic and subscribe Lambda functions with filter policies
+- create S3 bucket `cc-images-{your-pitt-username}` with `uploads/` prefix
+- create Lambda execution role with S3 (GetObject + PutObject), CloudWatch, and SQS permissions
+- create SNS topic `image-upload-notifications` and subscribe both Lambda functions
 - configure S3 event notifications to publish to SNS
+- create SQS dead letter queue `image-processing-dlq` and attach to image-validator
 
 ## Setup Guides
 
-Follow these guides in order to set up your project:
+Follow these guides in order. Some steps reference resources created in later guides — the docs will tell you when to jump ahead and come back.
 
-1. **[Local Development Guide](./local-dev.md)** - Develop and test your Lambda functions locally
-2. **[ECR Setup](./ecr-setup.md)** - Create container repositories for Lambda functions
-3. **[S3 Setup](./s3-setup.md)** - Create and configure your S3 bucket with required prefixes
-4. **[Lambda Setup](./lambda-setup.md)** - Create Lambda functions and execution roles
-5. **[SNS Setup](./sns-setup.md)** - Configure SNS topic with filtered subscriptions
-6. **[GitHub Actions Setup](./github-actions-setup)** - Automate deployment with GitHub Actions
+1. **[Local Development Guide](./docs/local-dev.md)** - develop and test your Lambda functions locally
+2. **[ECR Setup](./docs/ecr-setup.md)** - create container repositories for Lambda functions
+3. **[S3 Setup](./docs/s3-setup.md)** - create and configure your S3 bucket
+4. **[Lambda Setup](./docs/lambda-setup.md)** - create Lambda functions, execution roles, and DLQ
+5. **[SNS Setup](./docs/sns-setup.md)** - configure SNS topic and subscriptions
+6. **[GitHub Actions Setup](./docs/github-actions-setup.md)** - automate deployment with GitHub Actions
 
 ## Testing
 
-### End-to-End Test Script (Grading Script)
+### End-to-End Test Script
 
-An automated test script is provided in the `hack/` directory. **This is the script used for grading.**
-
-Run the test script with your bucket name:
+An automated test script is provided in the `hack/` directory. **This is the script used for grading.** Please note you should use hack when your infrastructure is in place in AWS.
 
 ```bash
 cd hack
-./test.sh <your pitt id>-assignment3
+./test.sh <your-pitt-username>
 ```
 
-The script will upload test images, wait for processing, and verify all three Lambda functions work correctly.
+The script will:
+- upload a valid image to `uploads/`
+- upload an invalid file (.txt) to `uploads/`
+- check that `processed/metadata/{filename}.json` exists in S3
+- check that `processed/valid/{filename}` exists in S3
+- check the DLQ for the invalid file message
 
 ### Manual Testing
 
-You can also manually upload test images to your S3 bucket with the appropriate prefix:
-
 ```bash
-# test resize
-aws s3 cp test-image.jpg s3://<your-pitt-id>-assignment3/resize/test-image.jpg
+# upload a valid image
+aws s3 cp test-image.jpg s3://cc-images-<your-pitt-username>/uploads/test.jpg
 
-# test greyscale
-aws s3 cp test-image.jpg s3://<your-pitt-id>-assignment3/greyscale/test-image.jpg
+# upload an invalid file
+echo "not an image" > test.txt
+aws s3 cp test.txt s3://cc-images-<your-pitt-username>/uploads/test.txt
 
-# test exif
-aws s3 cp test-image.jpg s3://<your-pitt-id>-assignment3/exif/test-image.jpg
+# wait ~15 seconds, then check processed output
+aws s3 ls s3://cc-images-<your-pitt-username>/processed/metadata/
+aws s3 ls s3://cc-images-<your-pitt-username>/processed/valid/
+
+# download and inspect the metadata JSON
+aws s3 cp s3://cc-images-<your-pitt-username>/processed/metadata/test.json -
+
+# check DLQ for invalid file message
+aws sqs receive-message --queue-url https://sqs.us-east-1.amazonaws.com/<account-id>/image-processing-dlq
 ```
 
-Check CloudWatch Logs for each Lambda function to verify execution.
+### Expected S3 Output
+
+**metadata-extractor** writes `processed/metadata/test.json`:
+```json
+{
+    "file": "uploads/test.jpg",
+    "bucket": "cc-images-{username}",
+    "size": 102400,
+    "upload_time": "2026-03-15T10:30:00Z"
+}
+```
+
+**image-validator** copies valid files to `processed/valid/test.jpg`
+
+### Expected CloudWatch Output
+
+**metadata-extractor logs:**
+```
+[METADATA] File: uploads/test.jpg
+[METADATA] Bucket: cc-images-{username}
+[METADATA] Size: 102400 bytes
+[METADATA] Upload Time: 2026-03-15T10:30:00Z
+```
+
+**image-validator logs (valid file):**
+```
+[VALID] uploads/test.jpg is a valid image file
+```
+
+**image-validator logs (invalid file):**
+```
+[INVALID] uploads/test.txt is not a valid image type
+```
 
 ## Grading Requirements
 
 This assignment is worth 15 points total:
 
-**Lambda Implementation (6 points)**
-- Resize Lambda correctly resizes images to 512x512 (2 points)
-- Greyscale Lambda correctly converts to greyscale (2 points)
-- EXIF Lambda correctly extracts metadata to JSON (2 points)
-
-**Infrastructure Configuration (9 points)**
-- ECR repositories created for all three Lambda functions (1 point)
-- S3 bucket configured with correct prefixes (1 point)
-- Lambda execution role with proper S3 and CloudWatch permissions (2 points)
-- SNS topic created and configured (1 point)
-- SNS subscriptions with correct filter policies routing to Lambdas (2 points)
-- S3 event notifications configured to trigger SNS (1 point)
-- Lambda functions deployed as container images via GitHub Actions (1 point)
-
-The grading script will be run to verify your implementation. All three Lambda functions must successfully process images uploaded to their respective S3 prefixes.
+| Component | Points |
+|-----------|--------|
+| **Infrastructure Setup** | **5** |
+| - S3 bucket exists with correct naming | 1 |
+| - S3 event notification configured for `uploads/` prefix | 1 |
+| - SNS topic exists and receives S3 events | 1 |
+| - both Lambda functions subscribed to SNS topic | 1 |
+| - DLQ configured for `image-validator` Lambda | 1 |
+| **metadata-extractor Lambda** | **4** |
+| - correctly parses nested SNS → S3 event structure | 1 |
+| - writes metadata JSON to `processed/metadata/` | 2 |
+| - logs in correct `[METADATA]` format to CloudWatch | 1 |
+| **image-validator Lambda** | **4** |
+| - correctly identifies valid image extensions | 1 |
+| - copies valid files to `processed/valid/` | 1 |
+| - raises exception for invalid files (triggers DLQ) | 1 |
+| - invalid files appear in DLQ | 1 |
+| **Documentation** | **2** |
+| - architecture diagram | 1 |
+| - design decisions documented | 1 |
+| **Total** | **15** |
 
 ## Submission
 
-Submit the following:
 1. Push all your code to the main branch
-2. Please submit to canvas a .text file with the following:
-s3-bucket.txt
+2. Submit to Canvas a `s3-bucket.txt` file with your bucket name:
 ```text
-<your pitt id>-assignment3
+cc-images-<your-pitt-username>
 ```
